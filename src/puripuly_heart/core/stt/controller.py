@@ -659,6 +659,7 @@ class ManagedSTTProvider:
         speaker_embedding: tuple[float, ...] | None = None,
         speaker_seconds: float = 0.0,
         detected_language: str | None = None,
+        speaker_label: str = "",
     ) -> Transcript:
         return Transcript(
             utterance_id=utterance_id,
@@ -669,6 +670,7 @@ class ManagedSTTProvider:
             speaker_embedding=speaker_embedding,
             speaker_seconds=speaker_seconds,
             detected_language=detected_language,
+            speaker_label=speaker_label,
         )
 
     def _drop_stale_pending_final_utterance_ids(self) -> None:
@@ -811,6 +813,7 @@ class ManagedSTTProvider:
                     speaker_embedding=getattr(ev, "speaker_embedding", None),
                     speaker_seconds=float(getattr(ev, "speaker_seconds", 0.0) or 0.0),
                     detected_language=getattr(ev, "detected_language", None),
+                    speaker_label=str(getattr(ev, "speaker_label", "") or ""),
                 )
                 if ev.is_final:
                     await self._events.put(STTFinalEvent(utterance_id, transcript))

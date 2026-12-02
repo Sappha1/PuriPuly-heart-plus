@@ -20,6 +20,10 @@ class STTBackendTranscriptEvent:
     # LLM recognizer covertly translates out-of-language speech, so the
     # transcript's script cannot be trusted for language filtering.
     detected_language: str | None = None
+    # Speaker as told apart by the recognizer itself (cloud diarization),
+    # scoped to its session: "<session>:<speaker>". "" when it does not
+    # separate speakers. Independent of the voiceprint fields above.
+    speaker_label: str = ""
     # r387: how much audio produced this text. The local model's stock noise
     # phrases come from minimum-length VAD segments (measured: 1140-1972ms,
     # five at exactly 1140.0), so borderline whole-line matches are suppressed

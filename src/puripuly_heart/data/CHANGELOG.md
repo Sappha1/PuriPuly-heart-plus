@@ -2,6 +2,14 @@
 
 User-facing changes per build. The latest build's highlights also appear in-app when an update is ready.
 
+## r673 - 2026-12-01
+
+- Added: Translate while they talk - with Gemini Transcribe, Soniox or ElevenLabs Scribe as the PEER speech model, the overlay shows a translation of what the other person is saying while they are still talking (marked "..."), and the finished caption replaces it. On by default; switch it in Settings > Overlay or in the Subtitles button's right-click menu
+- Added: with Soniox or ElevenLabs Scribe as the PEER speech model, different voices are labelled Speaker 1, Speaker 2 and so on in the chat log
+- Improved: Soniox now uses its newest real-time model, and ElevenLabs Scribe uses Scribe v3
+- Improved: the MIC and PEER switches show "Preparing..." while speech recognition starts and "Recognition unavailable" if it cannot start; opening the app while it is already running brings its window to the front
+- Improved: in the VRChat chatbox, the live preview of what you are saying now waits until every page of a long translation has been shown
+
 ## r669 - 2026-11-12
 
 - Improved: when the overlay is set to VR but no VR headset is connected (for example SteamVR left open while playing on desktop), the app now tells you to set Overlay mode to Desktop in Settings

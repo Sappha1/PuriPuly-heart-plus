@@ -115,6 +115,7 @@ class UIEventBridge:
                 speaker_name=getattr(translation, "speaker_name", ""),
                 speaker_cluster_id=getattr(translation, "speaker_cluster_id", -1),
                 speaker_embedding=getattr(translation, "speaker_embedding", None),
+                speaker_label=getattr(translation, "speaker_label", ""),
             )
 
     def _append_chat_entry(
@@ -128,6 +129,7 @@ class UIEventBridge:
         speaker_name: str = "",
         speaker_cluster_id: int = -1,
         speaker_embedding: object = None,
+        speaker_label: str = "",
     ) -> None:
         dash = getattr(self.app, "view_dashboard", None)
         append_chat = getattr(dash, "append_chat_entry", None)
@@ -143,6 +145,7 @@ class UIEventBridge:
                 speaker_name=speaker_name,
                 speaker_cluster_id=speaker_cluster_id,
                 speaker_embedding=speaker_embedding,
+                speaker_label=speaker_label,
             )
         except Exception:
             logger.exception("Failed to append chat entry")
@@ -223,9 +226,19 @@ class UIEventBridge:
                 status = "stopping"
             else:
                 status = "disconnected"
+            channel = str(event.channel or "self")
             dash = getattr(self.app, "view_dashboard", None)
             if dash is not None:
-                dash.set_status(status)
+                # the input card's connection line belongs to TALK; LISTEN's
+                # state used to overwrite it
+                if channel == "self":
+                    dash.set_status(status)
+                set_recognition = getattr(dash, "set_recognition_status", None)
+                if callable(set_recognition):
+                    with contextlib.suppress(Exception):
+                        set_recognition(
+                            channel, "preparing" if status == "connecting" else ""
+                        )
             return
 
         if event.type in (UIEventType.TRANSCRIPT_PARTIAL, UIEventType.TRANSCRIPT_FINAL):
@@ -294,6 +307,7 @@ class UIEventBridge:
                 speaker_name=getattr(transcript, "speaker_name", ""),
                 speaker_cluster_id=getattr(transcript, "speaker_cluster_id", -1),
                 speaker_embedding=getattr(transcript, "speaker_embedding", None),
+                speaker_label=getattr(transcript, "speaker_label", ""),
             )
             return
 
@@ -385,6 +399,18 @@ class UIEventBridge:
                         show_snackbar(text, ft.Colors.ORANGE_700)
                         return
             dash = getattr(self.app, "view_dashboard", None)
+            if (
+                dash is not None
+                and event.utterance_id is None
+                and event.source in ("Mic", "Peer")
+                and event.channel in ("self", "peer")
+            ):
+                # speech recognition could not start or its session failed;
+                # the next successful start clears it
+                set_recognition = getattr(dash, "set_recognition_status", None)
+                if callable(set_recognition):
+                    with contextlib.suppress(Exception):
+                        set_recognition(event.channel, "unavailable")
             if dash is not None:
                 msg_lower = text.lower()
                 controller = getattr(self.app, "controller", None)

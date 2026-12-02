@@ -29,10 +29,17 @@ class _FinalizeRequest:
     trailing_silence_ms: int | None = None
 
 
+SONIOX_DEFAULT_MODEL = "stt-rt-v6"
+# live partial text is sent on at most this often (Soniox streams token
+# updates several times a second)
+_PARTIAL_MIN_INTERVAL_S = 0.25
+
+
 @dataclass(frozen=True, slots=True)
 class _FinalToken:
     text: str
     end_ms: int | None
+    speaker: str | None = None
 
 
 @dataclass(slots=True)
@@ -42,12 +49,14 @@ class SonioxRealtimeSTTBackend(STTBackend):
     api_key: str
     language_hints: Sequence[str]
     context_terms: Sequence[str] = ()
-    model: str = "stt-rt-v4"
+    model: str = SONIOX_DEFAULT_MODEL
     endpoint: str = "wss://stt-rt.soniox.com/transcribe-websocket"
     sample_rate_hz: int = 16000
     keepalive_interval_s: float = 10.0
     trailing_silence_ms: int = 100
     connect_timeout_s: float = 5.0
+    # tell speakers apart (LISTEN only - TALK is always the user)
+    enable_speaker_diarization: bool = False
 
     async def open_session(self) -> STTBackendSession:
         if self.sample_rate_hz not in (8000, 16000):
@@ -73,6 +82,7 @@ class SonioxRealtimeSTTBackend(STTBackend):
             keepalive_interval_s=self.keepalive_interval_s,
             trailing_silence_ms=self.trailing_silence_ms,
             connect_timeout_s=self.connect_timeout_s,
+            enable_speaker_diarization=self.enable_speaker_diarization,
         )
         await session.start()
         return session
@@ -95,7 +105,7 @@ class SonioxRealtimeSTTBackend(STTBackend):
                     additional_headers=soniox_auth_headers(api_key),
                 ) as ws:
                     config = {
-                        "model": "stt-rt-v4",
+                        "model": SONIOX_DEFAULT_MODEL,
                         "audio_format": "pcm_s16le",
                         "sample_rate": 16000,
                         "num_channels": 1,
@@ -138,6 +148,7 @@ class _SonioxSession(STTBackendSession):
     keepalive_interval_s: float
     trailing_silence_ms: int
     connect_timeout_s: float
+    enable_speaker_diarization: bool = False
 
     _events: asyncio.Queue[STTBackendTranscriptEvent | BaseException | None] = field(
         init=False, repr=False
@@ -153,10 +164,15 @@ class _SonioxSession(STTBackendSession):
     _pending_last_end_ms: int | None = field(init=False, default=None)
     _final_tokens: list[_FinalToken] = field(init=False, default_factory=list)
     _pending_finalize_requests: int = field(init=False, default=0)
+    _last_partial_text: str = field(init=False, default="")
+    _last_partial_at: float = field(init=False, default=0.0)
+    # speaker numbers restart with every Soniox session
+    _speaker_scope: str = field(init=False, default="")
 
     def __post_init__(self) -> None:
         self._events = asyncio.Queue()
         self._audio_q = asyncio.Queue()
+        self._speaker_scope = f"soniox-{id(self):x}-{int(time.monotonic() * 1000)}"
 
     async def start(self) -> None:
         import websockets
@@ -172,6 +188,8 @@ class _SonioxSession(STTBackendSession):
             config["language_hints"] = self.language_hints
         if self.context_terms:
             config["context"] = {"terms": self.context_terms}
+        if self.enable_speaker_diarization:
+            config["enable_speaker_diarization"] = True
 
         logger.info("[STT] Soniox connecting (timeout=%.1fs)", self.connect_timeout_s)
         start_at = time.monotonic()
@@ -278,12 +296,15 @@ class _SonioxSession(STTBackendSession):
         if tokens:
             logger.debug("[STT] Soniox tokens received count=%s", len(tokens))
 
+        nonfinal_parts: list[str] = []
         for token in tokens:
             if not isinstance(token, dict):
                 continue
             text = str(token.get("text", "") or "")
             is_final = bool(token.get("is_final"))
             if not is_final:
+                if text not in ("<fin>", "<end>"):
+                    nonfinal_parts.append(text)
                 continue
             if text in ("<fin>", "<end>"):
                 logger.debug(
@@ -309,7 +330,31 @@ class _SonioxSession(STTBackendSession):
                 end_ms,
                 len(self._pending_tokens) + 1,
             )
-            self._pending_tokens.append(_FinalToken(text=text, end_ms=end_ms))
+            speaker = None
+            if self.enable_speaker_diarization:
+                raw_speaker = token.get("speaker")
+                if isinstance(raw_speaker, (str, int)) and not isinstance(raw_speaker, bool):
+                    speaker = str(raw_speaker).strip() or None
+            self._pending_tokens.append(_FinalToken(text=text, end_ms=end_ms, speaker=speaker))
+        self._maybe_emit_partial("".join(nonfinal_parts))
+
+    def _maybe_emit_partial(self, nonfinal_text: str) -> None:
+        """What has been heard so far in this utterance - finalized words plus
+        the current guess - as a non-final transcript (throttled)."""
+        if not nonfinal_text.strip() and not self._pending_tokens:
+            return  # nothing still being spoken (e.g. a final just went out)
+        heard = "".join(
+            token.text for token in (*self._final_tokens, *self._pending_tokens)
+        )
+        text = re.sub(r"^[.,:;!?。，；：！？]+\s+", "", (heard + nonfinal_text).strip())
+        if not text or text == self._last_partial_text:
+            return
+        now = time.monotonic()
+        if now - self._last_partial_at < _PARTIAL_MIN_INTERVAL_S:
+            return
+        self._last_partial_text = text
+        self._last_partial_at = now
+        self._put_event(STTBackendTranscriptEvent(text=text, is_final=False))
 
     def _flush_final(self) -> None:
         if not self._pending_tokens:
@@ -397,7 +442,25 @@ class _SonioxSession(STTBackendSession):
             len(self._final_tokens),
             len(text),
         )
-        self._put_event(STTBackendTranscriptEvent(text=text, is_final=True))
+        self._last_partial_text = ""
+        self._put_event(
+            STTBackendTranscriptEvent(
+                text=text, is_final=True, speaker_label=self._utterance_speaker_label()
+            )
+        )
+
+    def _utterance_speaker_label(self) -> str:
+        """The speaker who said most of this utterance (by characters)."""
+        if not self.enable_speaker_diarization:
+            return ""
+        weight: dict[str, int] = {}
+        for token in self._final_tokens:
+            if token.speaker:
+                weight[token.speaker] = weight.get(token.speaker, 0) + len(token.text.strip())
+        if not weight:
+            return ""
+        speaker = max(weight, key=lambda key: weight[key])
+        return f"{self._speaker_scope}:{speaker}"
 
     def _min_end_ms(self, tokens: Sequence[_FinalToken]) -> int | None:
         values = [token.end_ms for token in tokens if token.end_ms is not None]

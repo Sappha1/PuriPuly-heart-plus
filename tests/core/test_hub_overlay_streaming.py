@@ -1139,6 +1139,7 @@ async def test_back_to_back_peer_parent_segments_keep_derived_output_boundaries(
 
 @pytest.mark.asyncio
 async def test_peer_partial_stt_event_remains_ignored_without_outputs_or_tasks() -> None:
+    # with the live caption preview of their speech switched off
     parent_vad_id = uuid4()
     sink = RecordingOverlaySink()
     osc = RecordingOscQueue()
@@ -1149,6 +1150,7 @@ async def test_peer_partial_stt_event_remains_ignored_without_outputs_or_tasks()
         osc=osc,
         overlay_sink=sink,
         peer_translation_enabled=True,
+        peer_live_preview=False,
     )
 
     await hub._handle_stt_event(

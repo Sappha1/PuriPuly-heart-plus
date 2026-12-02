@@ -42,6 +42,8 @@ class Transcript:
     speaker_seconds: float = 0.0
     speaker_name: str = ""
     speaker_cluster_id: int = -1
+    # the recognizer's own speaker label (see STTBackendTranscriptEvent)
+    speaker_label: str = ""
     # r346: audio-level language from the recognizer (None when the backend
     # does not report one). Used by the peer target-language filter.
     detected_language: str | None = None
@@ -73,6 +75,7 @@ class Translation:
     # place can still be named by the one person who knows who spoke. Every
     # peer line the user sees arrives this way, not as a raw transcript.
     speaker_embedding: tuple[float, ...] | None = None
+    speaker_label: str = ""
 
     def __init__(
         self,
@@ -95,6 +98,7 @@ class Translation:
         speaker_name: str = "",
         speaker_cluster_id: int = -1,
         speaker_embedding: tuple[float, ...] | None = None,
+        speaker_label: str = "",
     ) -> None:
         if text is not None and translated_text is not None and text != translated_text:
             raise ValueError("text and translated_text must match when both are set")
@@ -141,6 +145,7 @@ class Translation:
         object.__setattr__(self, "speaker_name", speaker_name)
         object.__setattr__(self, "speaker_cluster_id", speaker_cluster_id)
         object.__setattr__(self, "speaker_embedding", speaker_embedding)
+        object.__setattr__(self, "speaker_label", speaker_label)
         object.__setattr__(self, "romanization", romanization)
 
     @property

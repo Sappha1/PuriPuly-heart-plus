@@ -256,6 +256,9 @@ class TranslatorApp:
             self._on_dashboard_loopback_translation_only_change
         )
         self.view_dashboard.on_self_in_overlay_toggle = self._on_dashboard_self_in_overlay_toggle
+        self.view_dashboard.on_overlay_peer_preview_toggle = (
+            self._on_dashboard_peer_preview_toggle
+        )
         self.view_dashboard.on_typed_in_overlay_toggle = self._on_dashboard_typed_in_overlay_toggle
         self.view_dashboard.on_vrc_mute_sync_toggle = self._on_dashboard_vrc_mute_sync_toggle
         self.view_dashboard.on_overlay_mode_select = self._on_dashboard_overlay_mode_select
@@ -1743,6 +1746,26 @@ class TranslatorApp:
             self.controller.hub.self_in_overlay = value
         self._refresh_overlay_self_gate()
 
+    def _on_dashboard_peer_preview_toggle(self, value: bool) -> None:
+        """Overlay menu: translate the other person while they still talk."""
+        import copy
+
+        async def _task():
+            settings = self.controller.settings
+            if settings is None:
+                return
+            updated = copy.deepcopy(settings)
+            updated.overlay.peer_live_preview = bool(value)
+            await self.controller.apply_settings(updated)
+            # keep the Settings page card in step if it is already built
+            with contextlib.suppress(Exception):
+                view = getattr(self, "view_settings", None)
+                if getattr(view, "_settings", None) is not None:
+                    view._settings.overlay.peer_live_preview = bool(value)
+                    view._sync_overlay_controls()
+
+        self._queue_settings_mutation_task(_task)
+
     def _on_dashboard_typed_in_overlay_toggle(self, value: bool) -> None:
         _s = getattr(self.controller, "settings", None)
         if _s and getattr(_s, "ui", None):
@@ -2555,6 +2578,8 @@ class TranslatorApp:
                     pass
             new_self_in_overlay = bool(getattr(_ui, "self_in_overlay", True))
             dash._self_in_overlay = new_self_in_overlay
+            dash._overlay_peer_live_preview = bool(getattr(
+                getattr(settings, "overlay", None), "peer_live_preview", True))
             dash._typed_in_overlay = bool(getattr(_ui, "typed_in_overlay", True))
             # "Separate text translation" applies live: swap the unified /
             # two-card layout without a restart.
@@ -3358,6 +3383,11 @@ class TranslatorApp:
             async def _task():
                 await self.controller.apply_settings(updated)
                 await self.controller.apply_providers()
+                with contextlib.suppress(Exception):
+                    view = getattr(self, "view_settings", None)
+                    if getattr(view, "_settings", None) is not None:
+                        view._settings.provider.peer_stt = STTProviderName(provider_value)
+                        view._sync_overlay_controls()
 
             self._queue_settings_mutation_task(_task)
         except Exception:

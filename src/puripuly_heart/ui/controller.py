@@ -4458,6 +4458,9 @@ class GuiController:
             self.hub.chatbox_live_preview = bool(
                 getattr(settings.osc, "chatbox_live_preview", True)
             )
+            self.hub.peer_live_preview = bool(
+                getattr(settings.overlay, "peer_live_preview", True)
+            )
             self.hub.chatbox_reading_only = bool(getattr(settings.ui, "chatbox_reading_only", False))
             self.hub.send_pinyin = bool(getattr(settings.ui, "send_pinyin", False))
             self.hub.send_romaji = bool(getattr(settings.ui, "send_romaji", False))
@@ -4744,6 +4747,9 @@ class GuiController:
             self.hub.chatbox_include_source = next_settings.osc.chatbox_include_source
             self.hub.chatbox_live_preview = bool(
                 getattr(next_settings.osc, "chatbox_live_preview", True)
+            )
+            self.hub.peer_live_preview = bool(
+                getattr(next_settings.overlay, "peer_live_preview", True)
             )
             self.hub.chatbox_reading_only = bool(getattr(next_settings.ui, "chatbox_reading_only", False))
             self.hub.send_pinyin = bool(getattr(next_settings.ui, "send_pinyin", False))
@@ -5848,6 +5854,7 @@ class GuiController:
             system_prompt=self.settings.system_prompt,
             chatbox_include_source=self.settings.osc.chatbox_include_source,
             chatbox_live_preview=bool(getattr(self.settings.osc, "chatbox_live_preview", True)),
+            peer_live_preview=bool(getattr(self.settings.overlay, "peer_live_preview", True)),
             chatbox_reading_only=bool(getattr(self.settings.ui, "chatbox_reading_only", False)),
             send_pinyin=bool(getattr(self.settings.ui, "send_pinyin", False)),
             send_romaji=bool(getattr(self.settings.ui, "send_romaji", False)),

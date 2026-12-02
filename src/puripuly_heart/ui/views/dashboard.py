@@ -22,7 +22,7 @@ from puripuly_heart.ui.overlay_peer_contract import OverlayPeerConsumerContract
 from puripuly_heart.ui.sent_text_undo import SentTextUndo, restore_after_native_undo
 from puripuly_heart.ui.translation_errors import friendly_translation_error
 
-_BUILD_TAG = "r669"  #increment each build so user can confirm version
+_BUILD_TAG = "r673"  #increment each build so user can confirm version
 
 # ── VRCT-style dark palette ──────────────────────────────────────────────────
 _BG_MAIN = "#292b2e"
@@ -252,9 +252,10 @@ class _ToggleRow(ft.Container):
         except Exception:
             pass
 
-    def set_sublabel(self, text: str):
+    def set_sublabel(self, text: str, color: str | None = None):
         self._sublabel_text.value = text or ""
         self._sublabel_text.visible = bool(text)
+        self._sublabel_text.color = color or _TEXT_FAINT
         try:
             self._sublabel_text.update()
         except Exception:
@@ -592,6 +593,8 @@ class DashboardView(ft.Row):
         self._loopback_selected_only: bool = False  # loop back only selected peer languages
         self._loopback_translation_only: bool = False  # loop back only the final translation
         self._self_in_overlay: bool = True  # show spoken messages on overlay
+        # translate the other person while they are still talking (overlay)
+        self._overlay_peer_live_preview: bool = True
         self._typed_in_overlay: bool = True  # show typed messages on overlay
         self._stt_input_device: str = ""  # active mic device name for tooltip
         self._vrc_mute_sync: bool = False  # VRChat mute sync gate
@@ -692,6 +695,8 @@ class DashboardView(ft.Row):
             # re-enabled on every launch even though the saved False applied.
             self._self_in_overlay = bool(_ui_sd.get("self_in_overlay", True))
             self._typed_in_overlay = bool(_ui_sd.get("typed_in_overlay", True))
+            self._overlay_peer_live_preview = bool(
+                _sd.get("overlay", {}).get("peer_live_preview", True))
         except Exception:
             pass
         self._ocr_prewarm = bool(_ocr_p.get("prewarm", True))
@@ -1261,6 +1266,7 @@ class DashboardView(ft.Row):
         self.on_loopback_mode_change: object = None  # callback(selected_only: bool)
         self.on_loopback_translation_only_change: object = None  # callback(translation_only: bool)
         self.on_self_in_overlay_toggle: object = None  # callback(value: bool) — spoken
+        self.on_overlay_peer_preview_toggle: object = None  # callback(value: bool)
         self.on_typed_in_overlay_toggle: object = None  # callback(value: bool) — typed
         self.on_vrc_mute_sync_toggle: object = None  # callback(value: bool)
         self.on_open_settings_page: object = None  # callback() -> open the Settings tab
@@ -4185,6 +4191,38 @@ class DashboardView(ft.Row):
                 self.on_typed_in_overlay_toggle(val)
         _text_row = _row_tt("dashboard.overlay.show_text", _bool_pill(_tx_ref, _on_typed))
 
+        _pp_ref = [self._overlay_peer_live_preview]
+        def _on_peer_preview(val: bool):
+            self._overlay_peer_live_preview = val
+            if callable(self.on_overlay_peer_preview_toggle):
+                self.on_overlay_peer_preview_toggle(val)
+        _pp_provider = str(getattr(self, "_current_peer_stt_provider_value", "") or "")
+        from puripuly_heart.config.settings import peer_live_preview_supported
+        from puripuly_heart.ui.i18n import provider_label
+        if _pp_provider and not peer_live_preview_supported(_pp_provider):
+            # this LISTEN model only reports finished lines: a greyed, inert
+            # Off pill; the (i) says why
+            _peer_preview_row = _section_row(
+                t("dashboard.overlay.peer_preview"),
+                ft.Container(
+                    content=ft.Text(
+                        t("settings.option.off"), size=11,
+                        color=_TEXT_FAINT, weight=ft.FontWeight.W_600,
+                    ),
+                    padding=ft.padding.symmetric(horizontal=8, vertical=4),
+                    border_radius=6,
+                    border=ft.border.all(1, "#3a3b3f"),
+                    opacity=0.45,
+                ),
+                tooltip=t(
+                    "settings.overlay.peer_live_preview.unavailable_tip",
+                    model=provider_label(_pp_provider),
+                ),
+            )
+        else:
+            _peer_preview_row = _row_tt(
+                "dashboard.overlay.peer_preview", _bool_pill(_pp_ref, _on_peer_preview))
+
         # ── character edge style (r362) ───────────────────────────────────────
         # Same expanding picker as Size: a 248px popover cannot hold five style
         # names side by side, and translations only make them longer.
@@ -4350,6 +4388,7 @@ class DashboardView(ft.Row):
                     _div(),
                     _voice_row,
                     _text_row,
+                    _peer_preview_row,
                     ft.Container(height=4),
                 ],
                 spacing=0,
@@ -4660,7 +4699,7 @@ class DashboardView(ft.Row):
         self._filter_peer_lang_active = bool(enabled)
         self._refresh_filter_peer_btn()
 
-    def _speaker_display_number(self, cluster_id: int) -> int:
+    def _speaker_display_number(self, cluster_id: "int | tuple") -> int:
         """The Nth distinct speaker to APPEAR IN THE CHAT (r358).
 
         Internal cluster ids count every cluster ever opened, including ones
@@ -5792,6 +5831,7 @@ class DashboardView(ft.Row):
         speaker_name: str = "",
         speaker_cluster_id: int = -1,
         speaker_embedding: object = None,
+        speaker_label: str = "",
         image_path: str = "",
         image_alt: str = "",
         collapse_text: bool = False,
@@ -6097,6 +6137,12 @@ class DashboardView(ft.Row):
                 tag_text = t("dashboard.speaker_n").format(
                     n=self._speaker_display_number(speaker_cluster_id)
                 )
+            elif speaker_label:
+                # told apart by the speech recognizer (no voiceprint): a
+                # stable number for this session, but nothing to name
+                tag_text = t("dashboard.speaker_n").format(
+                    n=self._speaker_display_number(("label", speaker_label))
+                )
             else:
                 # Identified as somebody, just not as anybody known.
                 tag_text = t("dashboard.speaker_unknown")
@@ -6118,7 +6164,9 @@ class DashboardView(ft.Row):
             # r357/r360: three cases, and the tooltip should tell the truth
             # about which one this is — nothing to attach a name to at all,
             # nameable but unnamed, or already named.
-            if not _speaker_nameable:
+            if not _speaker_nameable and speaker_label and not speaker_name:
+                _tag_tooltip = t("dashboard.tooltip.speaker_recognizer")
+            elif not _speaker_nameable:
                 _tag_tooltip = t("dashboard.tooltip.speaker_unidentifiable")
             elif not speaker_name and speaker_cluster_id < 0:
                 _tag_tooltip = t("dashboard.tooltip.speaker_unknown")
@@ -7293,7 +7341,35 @@ class DashboardView(ft.Row):
         if provider_value:
             self._current_stt_provider_value = provider_value
         self._refresh_stt_tooltip(label)
-        self._row_stt.set_sublabel(label)
+        self._refresh_recognition_sublabel("self")
+
+    def set_recognition_status(self, channel: str, status: str) -> None:
+        """status: "preparing" while speech recognition starts, "unavailable"
+        when it failed, "" once it runs (or is off) - the row then shows the
+        model name again."""
+        if channel not in ("self", "peer"):
+            return
+        statuses = getattr(self, "_recognition_status", None)
+        if statuses is None:
+            statuses = {}
+            self._recognition_status = statuses
+        if statuses.get(channel, "") == status:
+            return
+        statuses[channel] = status
+        self._refresh_recognition_sublabel(channel)
+
+    def _refresh_recognition_sublabel(self, channel: str) -> None:
+        status = (getattr(self, "_recognition_status", None) or {}).get(channel, "")
+        if channel == "self":
+            row, label = self._row_stt, getattr(self, "_current_stt_label", "")
+        else:
+            row, label = self._row_peer, getattr(self, "_current_peer_stt_label", "")
+        if status == "preparing":
+            row.set_sublabel(t("dashboard.recognition.preparing"))
+        elif status == "unavailable":
+            row.set_sublabel(t("dashboard.recognition.unavailable"), color=_TOGGLE_WARNING)
+        else:
+            row.set_sublabel(label)
 
     def set_stt_input_device(self, device_name: str) -> None:
         self._stt_input_device = device_name or ""
@@ -7342,7 +7418,7 @@ class DashboardView(ft.Row):
         if provider_value:
             self._current_peer_stt_provider_value = provider_value
         self._refresh_peer_tooltip(label)
-        self._row_peer.set_sublabel(label)
+        self._refresh_recognition_sublabel("peer")
 
     def _refresh_peer_tooltip(self, label: str | None = None) -> None:
         if label is None:

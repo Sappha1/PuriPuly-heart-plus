@@ -230,7 +230,10 @@ class OverlayEventAdapter:
         """Stable caption color slot for an identified peer voice."""
         name = (getattr(transcript, "speaker_name", "") or "").strip()
         cluster = int(getattr(transcript, "speaker_cluster_id", -1) or -1)
+        label = (getattr(transcript, "speaker_label", "") or "").strip()
         key = f"name:{name}" if name else (f"cluster:{cluster}" if cluster >= 0 else "")
+        if not key and label:
+            key = f"label:{label}"
         if not key:
             return None
         if key not in self._speaker_slots:

@@ -396,6 +396,12 @@ def main(argv: list[str] | None = None) -> int:
             except Exception:
                 pass
             print("PuriPulyHeart is already running.", flush=True)
+            # bring the running window forward instead of doing nothing
+            try:
+                from puripuly_heart.ui.running_instance import notify_running_instance
+                notify_running_instance()
+            except Exception:
+                pass
             return 0
 
         if args.command in (None, "run-gui"):

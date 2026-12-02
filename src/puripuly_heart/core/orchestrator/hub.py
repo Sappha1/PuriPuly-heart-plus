@@ -110,6 +110,22 @@ class _ChatboxPreview:
 
 
 @dataclass(slots=True)
+class _PeerCaptionPreview:
+    """Live overlay caption for one PEER utterance still being spoken. The
+    final caption reuses turn_id, so it replaces the preview in place."""
+
+    turn_id: UUID
+    latest_text: str = ""
+    translated_source: str = ""
+    last_shown: str = ""
+    last_partial_at: float = 0.0
+    last_sent_at: float | None = None
+    shown: bool = False
+    consumed: bool = False
+    task: asyncio.Task[None] | None = None
+
+
+@dataclass(slots=True)
 class _LatencyTimeline:
     channel: ChannelId
     stage_times: dict[str, float] = field(default_factory=dict)
@@ -141,6 +157,10 @@ class ClientHub:
     # the chatbox while the user is still talking (marked with a trailing
     # " ..."); the final translation replaces it as usual.
     chatbox_live_preview: bool = True
+    # Live caption preview of what the OTHER person is saying: partial
+    # transcripts are translated and shown on the overlay while they talk;
+    # the final caption takes over the same line.
+    peer_live_preview: bool = True
     send_pinyin: bool = False
     send_romaji: bool = False
     send_latin: bool = False
@@ -171,6 +191,7 @@ class ClientHub:
     # never filtered. Default ON (r602).
     ignore_fillers: bool = True
     _speaker_by_utterance: dict = field(default_factory=dict)
+    _speaker_label_by_utterance: dict = field(default_factory=dict)
     chatbox_send_peer: bool = False
     chatbox_send_peer_translation_only: bool = False
     loopback_selected_languages_only: bool = False
@@ -222,6 +243,7 @@ class ClientHub:
     _promo_eligible: bool = False
     _merge_buffer: _MergeBuffer | None = None
     _chatbox_previews: dict[UUID, _ChatboxPreview] = field(default_factory=dict)
+    _peer_previews: dict[UUID, _PeerCaptionPreview] = field(default_factory=dict)
     _last_preview_send_at: float | None = None
     self_runtime: ChannelRuntime = field(init=False)
     peer_runtime: ChannelRuntime = field(init=False)
@@ -557,6 +579,7 @@ class ClientHub:
         self._clear_latency_timeline(channel=channel, utterance_id=utterance_id)
 
     def _clear_peer_logical_turn_state(self) -> None:
+        self._drop_peer_previews()
         self._peer_turn_parent_ids.clear()
         self._peer_parent_turn_ids.clear()
         self._peer_completed_turn_ids.clear()
@@ -667,6 +690,14 @@ class ClientHub:
     def _peer_logical_turn_transcript(self, transcript: Transcript) -> tuple[UUID, Transcript]:
         parent_utterance_id = transcript.utterance_id
         peer_turn_id = uuid4()
+        preview = self._peer_previews.pop(parent_utterance_id, None)
+        if preview is not None:
+            preview.consumed = True
+            if preview.task is not None and not preview.task.done():
+                preview.task.cancel()
+            if preview.shown:
+                # the final caption takes over the preview's overlay line
+                peer_turn_id = preview.turn_id
         self._register_peer_logical_turn(
             parent_utterance_id=parent_utterance_id,
             peer_turn_id=peer_turn_id,
@@ -702,6 +733,7 @@ class ClientHub:
             speaker_seconds=float(
                 getattr(transcript, "speaker_seconds", 0.0) or 0.0
             ),
+            speaker_label=str(getattr(transcript, "speaker_label", "") or ""),
         )
 
     def _emit_exception_summary(
@@ -812,6 +844,7 @@ class ClientHub:
 
         for utterance_id in list(self._chatbox_previews):
             self._close_chatbox_preview(utterance_id)
+        self._drop_peer_previews()
         await self._stop_stt_event_loop()
         await self.reset_overlay_preview()
         await self._reset_stt_runtime_state()
@@ -1141,6 +1174,7 @@ class ClientHub:
 
         if isinstance(event, STTPartialEvent):
             if event.channel == "peer":
+                self._maybe_preview_peer_partial(event.transcript)
                 return
             self._send_stt_connected_notification()
             if self.low_latency_mode:
@@ -3467,6 +3501,9 @@ class ClientHub:
             speaker_name=speaker_name,
             speaker_cluster_id=speaker_cluster_id,
             speaker_embedding=speaker_embedding,
+            speaker_label=self._speaker_label_by_utterance.get(
+                translation.utterance_id, ""
+            ),
             source_language=self._language_or_fallback(
                 translation.source_language,
                 source_language,
@@ -3634,6 +3671,11 @@ class ClientHub:
             if len(self._speaker_by_utterance) > 512:
                 for stale in list(self._speaker_by_utterance)[:256]:
                     self._speaker_by_utterance.pop(stale, None)
+        if transcript.channel == "peer" and getattr(transcript, "speaker_label", ""):
+            self._speaker_label_by_utterance[utterance_id] = transcript.speaker_label
+            if len(self._speaker_label_by_utterance) > 512:
+                for stale in list(self._speaker_label_by_utterance)[:256]:
+                    self._speaker_label_by_utterance.pop(stale, None)
         if utterance_id in runtime.translation_tasks:
             return
         task = asyncio.create_task(
@@ -4233,6 +4275,165 @@ class ClientHub:
         if state.task is None or state.task.done():
             state.task = asyncio.create_task(self._run_chatbox_preview(utterance_id, state))
 
+    _PEER_PREVIEW_MIN_CHARS = 4
+    _PEER_PREVIEW_MIN_INTERVAL_S = 1.2
+    # a preview whose utterance never produced a final is taken down
+    _PEER_PREVIEW_STALE_S = 8.0
+    _PEER_PREVIEW_KEEP = 4
+
+    def _maybe_preview_peer_partial(self, transcript: Transcript) -> None:
+        if (
+            not self.peer_live_preview
+            or self.llm is None
+            or self.overlay_sink is None
+            or self.low_latency_mode
+        ):
+            return
+        runtime = self.peer_runtime
+        if not self._translation_enabled_for_runtime(runtime):
+            return
+        text = (transcript.text or "").strip()
+        if len(text) < self._PEER_PREVIEW_MIN_CHARS or self._drop_as_filler(text):
+            return
+        if self._translation_is_noop_for(text, runtime):
+            return
+        if self._peer_language_filter_active() and not self._peer_passes_source_language_filter(
+            text
+        ):
+            return
+        if not self._peer_text_passes_language_filter(
+            text, detected_language=getattr(transcript, "detected_language", None)
+        ):
+            return
+        if (
+            self.auto_detect_ignore_own
+            and not self.peer_source_language
+            and self._is_own_language_speech(text)
+        ):
+            return
+        parent_utterance_id = transcript.utterance_id
+        state = self._peer_previews.get(parent_utterance_id)
+        if state is None:
+            if parent_utterance_id in self._peer_parent_turn_ids:
+                return  # this utterance already has its final
+            state = _PeerCaptionPreview(turn_id=uuid4())
+            self._peer_previews[parent_utterance_id] = state
+            while len(self._peer_previews) > self._PEER_PREVIEW_KEEP:
+                oldest = next(iter(self._peer_previews))
+                self._drop_peer_preview(oldest)
+        if state.consumed:
+            return
+        state.latest_text = text
+        state.last_partial_at = self.clock.now()
+        if state.task is None or state.task.done():
+            state.task = asyncio.create_task(
+                self._run_peer_preview(parent_utterance_id, state)
+            )
+
+    async def _run_peer_preview(
+        self, parent_utterance_id: UUID, state: _PeerCaptionPreview
+    ) -> None:
+        """Translate the newest partial at most once per
+        _PEER_PREVIEW_MIN_INTERVAL_S until the final takes the line over;
+        take the preview down if no final follows."""
+        try:
+            while not state.consumed:
+                if state.latest_text != state.translated_source:
+                    if state.last_sent_at is not None:
+                        wait_s = (
+                            state.last_sent_at
+                            + self._PEER_PREVIEW_MIN_INTERVAL_S
+                            - self.clock.now()
+                        )
+                        if wait_s > 0:
+                            await asyncio.sleep(min(wait_s, self._PEER_PREVIEW_MIN_INTERVAL_S))
+                            continue  # newer speech may have arrived meanwhile
+                    await self._show_peer_preview(state)
+                    continue
+                idle_s = self.clock.now() - state.last_partial_at
+                if idle_s >= self._PEER_PREVIEW_STALE_S:
+                    if self._peer_previews.get(parent_utterance_id) is state:
+                        self._peer_previews.pop(parent_utterance_id, None)
+                    state.consumed = True
+                    await self._take_down_peer_preview(state)
+                    return
+                await asyncio.sleep(min(self._PEER_PREVIEW_STALE_S - idle_s, 0.5))
+        except asyncio.CancelledError:
+            pass  # the final took the line over
+        except Exception as exc:
+            # previews are best effort - the final translation reports errors
+            self._emit_detailed(
+                "[Hub] Peer caption preview skipped: %s",
+                exc,
+                fallback_level=logging.DEBUG,
+            )
+
+    async def _show_peer_preview(self, state: _PeerCaptionPreview) -> None:
+        runtime = self.peer_runtime
+        source_text = state.latest_text
+        translation = await self._translate_text(
+            state.turn_id,
+            source_text,
+            runtime=runtime,
+            record_latency=False,
+        )
+        state.translated_source = source_text
+        state.last_sent_at = self.clock.now()
+        if state.consumed:
+            return
+        translated = (translation.text or "").strip()
+        if not translated or translated == state.last_shown:
+            return
+        source_language = self._language_or_fallback(
+            translation.source_language, self._source_language_for(runtime)
+        )
+        await self._emit_overlay_event(
+            self.overlay_event_adapter.translation_stream_update(
+                utterance_id=state.turn_id,
+                channel="peer",
+                text=translated + self._PREVIEW_MARKER,
+                source_text=self._with_overlay_translit(source_text, source_language),
+                source_language=source_language,
+                target_language=self._target_language_for(runtime),
+                applied_context_mode=None,
+                created_at=self.clock.now(),
+            )
+        )
+        state.last_shown = translated
+        state.shown = True
+        self._emit_detailed(
+            "[Hub] Peer caption preview shown: id=%s chars=%s",
+            str(state.turn_id)[:8],
+            len(translated),
+            fallback_level=logging.DEBUG,
+        )
+
+    async def _take_down_peer_preview(self, state: _PeerCaptionPreview) -> None:
+        if state.shown:
+            await self._emit_overlay_utterance_closed(
+                utterance_id=state.turn_id,
+                channel="peer",
+                is_final=False,
+                finalize_latency=False,
+            )
+
+    def _drop_peer_preview(self, parent_utterance_id: UUID) -> None:
+        state = self._peer_previews.pop(parent_utterance_id, None)
+        if state is None:
+            return
+        state.consumed = True
+        if state.task is not None and not state.task.done():
+            state.task.cancel()
+        if state.shown:
+            try:
+                asyncio.get_running_loop().create_task(self._take_down_peer_preview(state))
+            except RuntimeError:
+                pass  # no loop (shutdown): the overlay resets anyway
+
+    def _drop_peer_previews(self) -> None:
+        for parent_utterance_id in list(self._peer_previews):
+            self._drop_peer_preview(parent_utterance_id)
+
     def _close_chatbox_preview(self, utterance_id: UUID) -> None:
         state = self._chatbox_previews.pop(utterance_id, None)
         if state is None:
@@ -4305,9 +4506,17 @@ class ClientHub:
         self.osc.enqueue(msg)
 
     async def _run_osc_flush_loop(self) -> None:
+        last_error = ""
         try:
             while True:
-                self.osc.process_due()
+                try:
+                    self.osc.process_due()
+                except Exception as exc:
+                    # one bad page must not stop every later chatbox message
+                    # for the rest of the session
+                    if repr(exc) != last_error:
+                        last_error = repr(exc)
+                        logger.exception("[Hub] chatbox flush failed; continuing")
                 await asyncio.sleep(0.1)
         except asyncio.CancelledError:
             raise

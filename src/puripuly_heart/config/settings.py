@@ -131,7 +131,7 @@ class STTProviderName(str, Enum):
     SONIOX = "soniox"
     # Gemini 3.5 Transcribe Live: free tier with a Google AI Studio key
     GEMINI_TRANSCRIBE = "gemini_transcribe"
-    # ElevenLabs Scribe v2 Realtime (own ElevenLabs key)
+    # ElevenLabs Scribe v3 Realtime (own ElevenLabs key)
     ELEVENLABS_SCRIBE = "elevenlabs_scribe"
     # any OpenAI/Whisper-compatible /audio/transcriptions server
     CUSTOM_STT = "custom_stt"
@@ -680,7 +680,7 @@ class QwenASRSTTSettings:
 
 @dataclass(slots=True)
 class SonioxSTTSettings:
-    model: str = "stt-rt-v4"
+    model: str = "stt-rt-v6"
     endpoint: str = "wss://stt-rt.soniox.com/transcribe-websocket"
     keepalive_interval_s: float = 10.0
     trailing_silence_ms: int = 100
@@ -1211,6 +1211,10 @@ class OverlaySettings:
     show_peer_original: bool = True
     show_self: bool = True
     single_turn_mode: bool = True
+    # Translate what the other person is saying while they are still talking
+    # (cloud speech recognition) and show it on the overlay, marked "...";
+    # the finished caption replaces it.
+    peer_live_preview: bool = True
     # When True, the overlay auto-selects VR if SteamVR is running, otherwise the
     # desktop overlay — overridable by explicitly choosing a mode (sets this False).
     auto_switch: bool = True
@@ -1439,6 +1443,21 @@ def _enum_to_value(obj: object) -> object:
     if isinstance(obj, list):
         return [_enum_to_value(v) for v in obj]
     return obj
+
+
+# LISTEN speech models that send unfinished text while someone is talking -
+# what the live caption preview translates. The others (the built-in local
+# models, Deepgram, ...) only report finished lines.
+PEER_LIVE_PREVIEW_PROVIDERS: frozenset[str] = frozenset({
+    "gemini_transcribe",
+    "soniox",
+    "elevenlabs_scribe",
+})
+
+
+def peer_live_preview_supported(provider: object) -> bool:
+    value = getattr(provider, "value", provider)
+    return str(value or "") in PEER_LIVE_PREVIEW_PROVIDERS
 
 
 def _parse_overlay_target(value: object) -> str:
@@ -1776,6 +1795,7 @@ def to_dict(settings: AppSettings) -> dict[str, Any]:
             "show_peer_original": settings.overlay.show_peer_original,
             "show_self": settings.overlay.show_self,
             "single_turn_mode": settings.overlay.single_turn_mode,
+            "peer_live_preview": settings.overlay.peer_live_preview,
             "show_romanization": settings.overlay.show_romanization,
             "show_pinyin": settings.overlay.show_pinyin,
             "show_romaji": settings.overlay.show_romaji,
@@ -3557,9 +3577,9 @@ def _migrate_settings_dict(raw: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     soniox_data = data.get("soniox_stt")
     if isinstance(soniox_data, dict):
         model = soniox_data.get("model")
-        # Preserve explicit custom model values and only upgrade legacy default v3.
-        if isinstance(model, str) and model.strip() == "stt-rt-v3":
-            soniox_data["model"] = "stt-rt-v4"
+        # Preserve explicit custom model values and only upgrade earlier defaults.
+        if isinstance(model, str) and model.strip() in ("stt-rt-v3", "stt-rt-v4", "stt-rt-v5"):
+            soniox_data["model"] = "stt-rt-v6"
             changed = True
 
     gemini_data = data.get("gemini")
@@ -4089,6 +4109,7 @@ def from_dict(data: dict[str, Any]) -> AppSettings:
             ),
             show_self=bool(overlay_data.get("show_self", True)),
             single_turn_mode=bool(overlay_data.get("single_turn_mode", True)),
+            peer_live_preview=bool(overlay_data.get("peer_live_preview", True)),
             show_romanization=bool(overlay_data.get("show_romanization", True)),
             # A native reader doesn't need the reading line for their OWN language
             # (a zh user knows the hanzi; the pinyin is noise) — so that one
@@ -4167,7 +4188,7 @@ def from_dict(data: dict[str, Any]) -> AppSettings:
             endpoint=qwen_settings.get_asr_endpoint(),
         ),
         soniox_stt=SonioxSTTSettings(
-            model=str(data.get("soniox_stt", {}).get("model", "stt-rt-v4")),
+            model=str(data.get("soniox_stt", {}).get("model", "stt-rt-v6")),
             endpoint=str(
                 data.get("soniox_stt", {}).get(
                     "endpoint", "wss://stt-rt.soniox.com/transcribe-websocket"

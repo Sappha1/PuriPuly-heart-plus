@@ -1030,6 +1030,7 @@ def create_peer_stt_backend(
             keepalive_interval_s=resolved.soniox_keepalive_interval_s,
             trailing_silence_ms=resolved.soniox_trailing_silence_ms,
             context_terms=resolved.keyterms,
+            enable_speaker_diarization=True,
         )
 
     if resolved.provider in (
@@ -1087,6 +1088,7 @@ def create_peer_stt_backend(
             api_key=api_key,
             language=resolved.source_language,
             sample_rate_hz=resolved.sample_rate_hz,
+            diarize=True,
         )
 
     if resolved.provider == STTProviderName.CUSTOM_STT:

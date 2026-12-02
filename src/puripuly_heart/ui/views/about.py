@@ -193,7 +193,7 @@ class AboutView(ft.Column):
             (t("about.provider.qwen_cloud"), very_high, api_key),
             ("Soniox", very_high, api_key),
             ("Gemini 3.5 Transcribe", very_high, api_key),
-            ("ElevenLabs Scribe v2", very_high, api_key),
+            ("ElevenLabs Scribe v3", very_high, api_key),
             (t("provider.custom_stt"), t("about.acc.high_very_high"), t("about.api.local")),
         ]
 

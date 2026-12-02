@@ -2922,11 +2922,11 @@ def test_load_settings_migrates_legacy_soniox_model_and_persists(tmp_path):
 
     loaded = load_settings(path)
     assert loaded.settings_version == SETTINGS_SCHEMA_VERSION
-    assert loaded.soniox_stt.model == "stt-rt-v4"
+    assert loaded.soniox_stt.model == "stt-rt-v6"
 
     persisted = json.loads(path.read_text(encoding="utf-8"))
     assert persisted["settings_version"] == SETTINGS_SCHEMA_VERSION
-    assert persisted["soniox_stt"]["model"] == "stt-rt-v4"
+    assert persisted["soniox_stt"]["model"] == "stt-rt-v6"
 
 
 def test_load_settings_migration_preserves_custom_soniox_model(tmp_path):

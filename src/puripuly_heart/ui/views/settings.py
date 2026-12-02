@@ -41,6 +41,7 @@ from puripuly_heart.config.settings import (
     _normalize_local_llm_base_url,
     default_translation_connection,
     effective_show_peer_original,
+    peer_live_preview_supported,
     materialize_translation_settings,
     normalize_owned_referral_id,
     supported_translation_connections,
@@ -527,6 +528,7 @@ class SettingsView(ft.Column):
             self._low_latency_text,
             self._overlay_translation_button,
             self._overlay_peer_original_button,
+            self._overlay_peer_preview_button,
             self._overlay_target_button,
             self._overlay_anchor_button,
             self._overlay_text_scale_text,
@@ -2007,6 +2009,18 @@ class SettingsView(ft.Column):
             value=self._overlay_peer_original_button,
         )
 
+        self._overlay_peer_preview_button = self._build_clickable_text(
+            t("settings.option.on"),
+            self._on_overlay_peer_preview_click,
+        )
+        self._overlay_peer_preview_card = self._wrap_unit_card(
+            title=self._info_title_keyed(
+                "settings.overlay.peer_live_preview",
+                "settings.overlay.peer_live_preview.tip",
+            ),
+            value=self._overlay_peer_preview_button,
+        )
+
         self._overlay_show_self_title = ft.Text(
             t("settings.self_in_overlay"),
             size=13,
@@ -2379,6 +2393,7 @@ class SettingsView(ft.Column):
                     self._overlay_target_card,
                     self._overlay_translation_card,
                     self._overlay_peer_original_card,
+                    self._overlay_peer_preview_card,
                     self._overlay_show_self_card,
                 ],
                 spacing=0,
@@ -4150,6 +4165,7 @@ class SettingsView(ft.Column):
         draft = self._ensure_provider_settings_draft()
         draft.provider.peer_stt = provider
         self._set_unit_card_value_text(self._peer_stt_text, provider_label(value))
+        self._sync_overlay_controls()   # the live-preview card depends on it
         self._update_api_visibility()
         if self.page:
             self._peer_stt_text.update()
@@ -5251,6 +5267,32 @@ class SettingsView(ft.Column):
             self._overlay_peer_original_button,
             t("settings.option.on" if overlay_peer_original_enabled else "settings.option.off"),
         )
+        overlay_peer_preview_enabled = bool(
+            getattr(self._settings.overlay, "peer_live_preview", True)
+            if self._settings
+            else True
+        )
+        peer_provider = self._peer_stt_provider_for_preview()
+        if peer_provider and not peer_live_preview_supported(peer_provider):
+            # nothing to translate while they talk with this model
+            self._set_unit_card_value_text(
+                self._overlay_peer_preview_button,
+                t("settings.option.off"),
+            )
+            self._overlay_peer_preview_button.tooltip = t(
+                "settings.overlay.peer_live_preview.unavailable_tip",
+                model=provider_label(peer_provider),
+            )
+            self._overlay_peer_preview_button.opacity = 0.45
+            self._overlay_peer_preview_unavailable = True
+        else:
+            self._set_unit_card_value_text(
+                self._overlay_peer_preview_button,
+                t("settings.option.on" if overlay_peer_preview_enabled else "settings.option.off"),
+            )
+            self._overlay_peer_preview_button.tooltip = None
+            self._overlay_peer_preview_button.opacity = 1.0
+            self._overlay_peer_preview_unavailable = False
         self._set_unit_card_value_text(
             self._overlay_show_self_button,
             t("settings.option.on" if overlay_show_self_enabled else "settings.option.off"),
@@ -5274,6 +5316,9 @@ class SettingsView(ft.Column):
 
         self._overlay_translation_button.disabled = self._settings is None
         self._overlay_peer_original_button.disabled = self._settings is None
+        self._overlay_peer_preview_button.disabled = self._settings is None or bool(
+            getattr(self, "_overlay_peer_preview_unavailable", False)
+        )
         self._overlay_show_self_button.disabled = self._settings is None
         self._overlay_target_button.disabled = self._settings is None
         self._overlay_anchor_button.disabled = self._settings is None
@@ -5343,6 +5388,24 @@ class SettingsView(ft.Column):
             return
         next_value = "off" if effective_show_peer_original(self._settings) else "on"
         self._on_overlay_peer_original_selected(next_value)
+
+    def _peer_stt_provider_for_preview(self) -> str:
+        """The LISTEN model as currently picked here (an unsaved pick included)."""
+        try:
+            current = self._build_settings_with_provider_draft() or self._settings
+            provider = getattr(getattr(current, "provider", None), "peer_stt", None)
+            return str(getattr(provider, "value", provider) or "")
+        except Exception:
+            return ""
+
+    def _on_overlay_peer_preview_click(self, e) -> None:
+        if not self._settings or self._overlay_peer_preview_button.disabled:
+            return
+        new_value = not bool(getattr(self._settings.overlay, "peer_live_preview", True))
+        self._emit_runtime_basic(f"[Settings] Overlay live preview of their speech: {new_value}")
+        self._settings.overlay.peer_live_preview = new_value
+        self._sync_overlay_controls()
+        self._emit_settings_changed()
 
     def _on_overlay_peer_original_selected(self, value: str) -> None:
         if not self._settings:

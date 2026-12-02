@@ -32,7 +32,7 @@ KEY = "placeholder-key"
 def test_url_uses_manual_commits_language_and_keyterms() -> None:
     url = scribe_url(language_code=scribe_language_code("ja-JP"), keyterms=["PuriPuly", " "])
     q = parse_qs(urlparse(url).query)
-    assert q["model_id"] == ["scribe_v2_realtime"]
+    assert q["model_id"] == ["scribe_v3_live"]
     assert q["commit_strategy"] == ["manual"]
     assert q["audio_format"] == ["pcm_16000"]
     assert q["language_code"] == ["ja"]

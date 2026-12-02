@@ -26,6 +26,10 @@ class ChatboxPaginator:
     # message right after a live preview waits this long so it is not lost.
     preview_gap_s: float = 1.5
     _last_preview_at: float | None = None
+    # When the last queued page went out. A live preview waits a full
+    # page_interval_s after it, so the end of a long message (or a short
+    # finished one) is not replaced the moment you start talking again.
+    _last_queued_at: float | None = None
 
     def __post_init__(self) -> None:
         if self.max_chars <= 0:
@@ -46,6 +50,11 @@ class ChatboxPaginator:
             return False
         return self.clock.now() - self._last_preview_at < self.preview_gap_s
 
+    def _queued_page_on_screen(self) -> bool:
+        if self._last_queued_at is None:
+            return False
+        return self.clock.now() - self._last_queued_at < self.page_interval_s
+
     def is_busy(self) -> bool:
         """Pages or messages still waiting - a preview must not jump them."""
         return self._is_paginating() or bool(self._pending_messages)
@@ -57,7 +66,7 @@ class ChatboxPaginator:
         never interrupts or delays finished text.
         """
         text = text.strip()
-        if not text or self.is_busy():
+        if not text or self.is_busy() or self._queued_page_on_screen():
             return False
         if len(text) > self.max_chars:
             # keep the newest words: the tail is what is being said right now
@@ -99,7 +108,7 @@ class ChatboxPaginator:
         """Forward typing indicator to the OSC sender."""
         try:
             self.sender.send_typing(is_typing)
-        except OSError as exc:
+        except Exception as exc:
             self._emit_basic(
                 f"[Basic][OSC] typing status=failed error={exc}", level=logging.WARNING
             )
@@ -140,9 +149,11 @@ class ChatboxPaginator:
         self._emit_send_attempt(mode=mode, text=text, remaining_parts=remaining_parts)
         try:
             self.sender.send_chatbox(text)
-        except OSError as exc:
+        except Exception as exc:
             self._emit_send_failure(mode=mode, exc=exc)
             return False
+        if mode == "queued":
+            self._last_queued_at = self.clock.now()
         self._emit_send_delivered(mode=mode, text=text, remaining_parts=remaining_parts)
         return True
 
@@ -158,7 +169,7 @@ class ChatboxPaginator:
             f"remaining_parts={remaining_parts}"
         )
 
-    def _emit_send_failure(self, *, mode: str, exc: OSError) -> None:
+    def _emit_send_failure(self, *, mode: str, exc: BaseException) -> None:
         self._emit_basic(
             f"[Basic][OSC] send mode={mode} status=failed error={exc}",
             level=logging.WARNING,
